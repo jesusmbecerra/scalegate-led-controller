@@ -1,0 +1,244 @@
+MEMORIA DESCRIPTIVA TÉCNICA - PROYECTO SCALEGATE LED (PARE / SIGA)
+Cliente / Referencia: Grupo San Simón
+Estado actual: Validación funcional de hardware, video, GPIO y control local completada (pendiente servicio systemd, interfaz web remota y endurecimiento eléctrico de campo).
+Fecha de corte: 27 de diciembre de 2026
+
+====================================================================
+
+RESUMEN EJECUTIVO
+====================================================================
+Se implementó y validó en campo el prototipo funcional de señalización industrial ScaleGate LED (alternancia entre estados PARE y SIGA) sobre una Raspberry Pi con Debian (aarch64), conectada por HDMI a un controlador Novastar TB20 que escala la imagen a pantalla completa sobre un muro LED P5 de 384x192 píxeles.
+
+El flujo ya funciona de extremo a extremo desde entradas físicas (GPIO17 y GPIO27 llevados a GND con pull-up interno), ejecutando un script de control sobre framebuffer (fim en tty1). Para evitar el prompt de contraseña de sudo durante la operación, se dejó definida la regla acotada en /etc/sudoers.d/scalegate para pkill y fim.
+
+====================================================================
+2. ARQUITECTURA Y CADENA DE SEÑAL VALIDADA
+2.1 Cadena de video
+Raspberry Pi (sesión SSH / headless)
+-> Framebuffer local (tty1 mediante fim)
+-> Salida HDMI negociada en 1440x900 @ 59.89 Hz
+-> Controlador Novastar TB20 (escalado a pantalla completa)
+-> Pantalla LED P5 (384x192 px)
+
+2.2 Cadena de control físico (validada en prueba)
+Pulsador / contacto seco PARE -> GPIO17 (pin físico 11) a GND (ej. pin 9)
+Pulsador / contacto seco SIGA -> GPIO27 (pin físico 13) a GND (ej. pin 14)
+Polarización: pull-up interno activado (lógica activa en bajo: reposo = hi, pulsado = lo).
+
+2.3 Rutas y artefactos en el sistema
+
+Usuario de operación: pizero
+
+Directorio base: /home/pizero/scalegate/ (referenciado como ~/scalegate/)
+
+Recursos gráficos: /home/pizero/scalegate/assets/pare.png y siga.png
+
+Script de control de imagen: /home/pizero/scalegate/show.sh
+
+Listener GPIO: /home/pizero/scalegate/gpio_listener.py
+
+Regla sudoers propuesta/pendiente de aplicar: /etc/sudoers.d/scalegate
+
+====================================================================
+3. SECUENCIA CRONOLÓGICA DE PRUEBAS, COMANDOS Y RESULTADOS
+Etapa 1 - Verificación previa de entorno y activos (contexto previo)
+
+Se transfirieron pare.png y siga.png a ~/scalegate/assets/.
+
+Se verificaron capacidades de video con kmsprint y análisis de framebuffer.
+
+Se negoció HDMI en 1440x900@59.89Hz con escalado en Novastar TB20.
+
+Etapa 2 - Instalación de fim por SSH
+
+Comando ejecutado:
+sudo apt update && sudo apt install -y fim
+
+Verificación:
+which fim  ->  /usr/bin/fim
+
+Resultado: Instalación correcta.
+
+Etapa 3 - Prueba directa de framebuffer por HDMI
+
+Comando ejecutado:
+sudo fim -T 1 -a -q ~/scalegate/assets/pare.png
+
+Parámetros:
+-T 1 : salida hacia consola local tty1 (HDMI).
+-a   : ajuste automático a pantalla.
+-q   : modo silencioso (sin barra/texto superpuesto).
+
+Resultado: Desapareció el login en el TB20 y se mostró pare.png; se probó también siga.png con escalado completo correcto. Cierre manual con Ctrl+C.
+
+Etapa 4 - Creación del script de control ~/scalegate/show.sh
+
+Comando ejecutado:
+cat << 'EOF' > ~/scalegate/show.sh
+#!/bin/bash
+IMG="/home/pizero/scalegate/assets/$1.png"
+
+if [ ! -f "$IMG" ]; then
+echo "Uso: ./show.sh [pare|siga]"
+exit 1
+fi
+
+sudo pkill -f "fim -T 1"
+sudo fim -T 1 -a -q "$IMG" >/dev/null 2>&1 &
+EOF
+chmod +x ~/scalegate/show.sh
+
+Verificación (ls -la ~/scalegate/show.sh):
+-rwxrwxr-x 1 pizero pizero 204 Dec 27 21:16 /home/pizero/scalegate/show.sh
+
+Resultado: Archivo ejecutable creado (204 bytes). Permite alternar sin bloquear la terminal SSH.
+
+Etapa 5 - Observación de destello en transición y prueba de cursor
+
+Hallazgo: Al cambiar de imagen se percibe un destello fugaz de ejecución/consola (por reinicio de proceso fim y ventana entre pkill y el primer frame).
+
+Intento de mitigación:
+sudo sh -c 'echo 0 > /sys/class/graphics/fbcon/cursor_blink'
+
+Resultado: No eliminó el destello. Queda pendiente captura/inspección visual posterior para diagnosticar el cuadro exacto.
+
+Etapa 6 - Inspección y configuración de GPIO17 y GPIO27
+
+Consulta inicial:
+pinctrl get 17,27
+Salida:
+17: ip    -- | lo // GPIO17 = input
+27: ip    -- | lo // GPIO27 = input
+
+Activación de pull-up interno:
+pinctrl set 17,27 ip pu
+
+Consulta posterior:
+pinctrl get 17,27
+Salida:
+17: ip    -- | hi // GPIO17 = input
+27: ip    -- | hi // GPIO27 = input
+
+Consulta detallada:
+pinctrl -v get 17,27
+Salida:
+GPIO chips:
+3f200000: bcm2835 (54 gpios)
+17: ip    -- | hi // GPIO17 = input
+27: ip    -- | hi // GPIO27 = input
+
+Nota técnica registrada: En esta versión/driver de pinctrl el campo de polarización sigue mostrando "--" aunque el nivel lógico cambió de lo a hi; la validación real es el cambio de nivel (hi en reposo, lo a GND).
+
+Etapa 7 - Listener GPIO en Python y prueba con pulsos a GND
+
+Comando ejecutado:
+cat << 'EOF' > ~/scalegate/gpio_listener.py
+import subprocess
+import time
+from gpiozero import Button
+
+pare_btn = Button(17, pull_up=True, bounce_time=0.08)
+siga_btn = Button(27, pull_up=True, bounce_time=0.08)
+
+def trigger(state):
+print(f"[ScaleGate] -> {state}", flush=True)
+subprocess.run(["/home/pizero/scalegate/show.sh", state], check=False)
+
+pare_btn.when_pressed = lambda: trigger("pare")
+siga_btn.when_pressed = lambda: trigger("siga")
+
+print("Escuchando GPIO17 (PARE) y GPIO27 (SIGA) hacia GND... Ctrl+C para salir.", flush=True)
+try:
+while True:
+time.sleep(1)
+except KeyboardInterrupt:
+print("\nDetenido.", flush=True)
+EOF
+python3 ~/scalegate/gpio_listener.py
+
+Resultado: Conmutación PARE/SIGA funcionando al llevar GPIO17 y GPIO27 a GND. Observación: el primer disparo solicitó "[sudo] password for pizero:" por los sudo internos de show.sh, intercalándose el prompt con los logs.
+
+====================================================================
+4. ARCHIVOS Y SCRIPTS (REFERENCIA COMPLETA)
+4.1 /home/pizero/scalegate/show.sh
+#!/bin/bash
+IMG="/home/pizero/scalegate/assets/$1.png"
+
+if [ ! -f "$IMG" ]; then
+echo "Uso: ./show.sh [pare|siga]"
+exit 1
+fi
+
+sudo pkill -f "fim -T 1"
+sudo fim -T 1 -a -q "$IMG" >/dev/null 2>&1 &
+
+4.2 /home/pizero/scalegate/gpio_listener.py
+import subprocess
+import time
+from gpiozero import Button
+
+pare_btn = Button(17, pull_up=True, bounce_time=0.08)
+siga_btn = Button(27, pull_up=True, bounce_time=0.08)
+
+def trigger(state):
+print(f"[ScaleGate] -> {state}", flush=True)
+subprocess.run(["/home/pizero/scalegate/show.sh", state], check=False)
+
+pare_btn.when_pressed = lambda: trigger("pare")
+siga_btn.when_pressed = lambda: trigger("siga")
+
+print("Escuchando GPIO17 (PARE) y GPIO27 (SIGA) hacia GND... Ctrl+C para salir.", flush=True)
+try:
+while True:
+time.sleep(1)
+except KeyboardInterrupt:
+print("\nDetenido.", flush=True)
+
+4.3 Regla sudoers sin contraseña (para eliminar prompt en show.sh)
+Archivo: /etc/sudoers.d/scalegate (permisos 0440)
+Contenido:
+pizero ALL=(root) NOPASSWD: /usr/bin/pkill, /usr/bin/fim
+Validación:
+sudo visudo -c  (debe devolver parsed OK)
+
+====================================================================
+5. RIESGOS Y LIMITACIONES DETECTADAS
+Autenticación interactiva: sudo dentro de show.sh bloquea la automatización si no se configura NOPASSWD acotado (o si no se ejecuta el servicio con los privilegios adecuados).
+
+Destello entre transiciones: pkill + arranque de fim genera un micro-corte visible en pantalla.
+
+Ruido eléctrico / cableado de báscula: los pull-up internos (~50 kOhm) son sensibles en tramos largos o entornos con motores/contactores; en montaje industrial conviene evaluar pull-up externo (p. ej. 4.7 kOhm a 3.3 V), filtro RC cerca del pin y/o optoacoplamiento.
+
+Concurrencia de mandos: si en el futuro conviven botones GPIO y una interfaz web, se requerirá serialización/lock (o un único servicio dueño del estado) para evitar condiciones de carrera o rebotes cruzados.
+
+====================================================================
+6. ETAPAS PENDIENTES / ROADMAP
+Fase A - Operación desatendida (systemd)
+
+Aplicar y validar /etc/sudoers.d/scalegate (verificar rutas reales con which pkill fim).
+
+Crear unidad systemd para gpio_listener.py con reinicio automático (Restart=always) y logs en journald.
+
+Definir estado inicial al arranque (p. ej. forzar pare o restaurar último estado persistido).
+
+Fase B - Interfaz web remota (LAN / otro dispositivo)
+
+Levantar un servicio web ligero en la Raspberry Pi (p. ej. FastAPI/Flask o servidor embebido en Python) accesible desde PC/móvil en la red local.
+
+Exponer botones PARE / SIGA, indicador de estado actual, último origen (GPIO vs Web) y marca de tiempo.
+
+Reutilizar la misma función/script de conmutación con bloqueo (mutex) para evitar colisiones con los pulsadores físicos.
+
+Considerar control de acceso básico (token/autenticación simple o restricción de red) según la red del cliente.
+
+Fase C - Mejora visual y telemetría
+
+Investigar el destello en transición (captura de video/cuadro) y evaluar alternativas de doble buffer o transición sin matar el visor.
+
+Registrar historial de eventos (cambios, errores de show.sh, rebotes).
+
+Fase D - Endurecimiento eléctrico y despliegue en báscula
+
+Acondicionar borneras, protecciones ESD/TVS, filtros RC y aislamiento galvánico si aplica.
+
+Prueba de estrés prolongada con el Novastar TB20 y verificación tras cortes de energía.

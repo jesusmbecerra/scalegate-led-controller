@@ -1,18 +1,4 @@
-# Python
 __pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.venv/
-venv/
-
-# Logs & runtime state
+*.pyc
 *.log
-*.pid
-state.json
-
-# OS / editors
 .DS_Store
-Thumbs.db
-.vscode/
-.idea/
