@@ -1,9 +1,9 @@
 # ScaleGate LED Controller
 
-[![Platform](https://img.shields.io/badge/platform-Raspberry%20Pi%20%7C%20Linux%20ARM64-c51a4a?style=flat-square)]()
-[![Stack](https://img.shields.io/badge/backend-Python%20%2B%20libgpiod-3776ab?style=flat-square)]()
-[![Interface](https://img.shields.io/badge/HMI-Local%20Web%20%2B%20PIN-0ea5e9?style=flat-square)]()
-[![Status](https://img.shields.io/badge/status-MVP%20in%20progress-f59e0b?style=flat-square)]()
+![Platform](https://img.shields.io/badge/platform-Linux%20ARM64-c51a4a?style=flat-square)
+![Stack](https://img.shields.io/badge/stack-Python%20%2B%20libgpiod-3776ab?style=flat-square)
+![Interface](https://img.shields.io/badge/HMI-Local%20Web%20%2B%20PIN-0ea5e9?style=flat-square)
+![Status](https://img.shields.io/badge/status-MVP%20in%20progress-f59e0b?style=flat-square)
 
 **Industrial weighbridge traffic control (`PARE` / `SIGA`) & synchronized local Web HMI for large-format LED displays.**
 
